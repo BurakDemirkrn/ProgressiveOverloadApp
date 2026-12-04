@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from database import get_db_connection
-from algoritma import calculate_next_set
+from algoritma import calculate_next_set, is_isolation_exercise
 
 # ==============================================================================
 # 1. UYGULAMA KURULUMU VE CORS AYARLARI
@@ -45,14 +45,9 @@ def compute_progress_plan(
     rep: int,
     rir: int,
 ) -> tuple[dict, str]:
-    """
-    Egzersizin alt/üst vücut kategorisini bulur, algoritma.py motorunu çalıştırır ve
-    hem yapılandırılmış plan sözlüğünü hem de tLogs.Progress metnini döner.
-    POST /logs ve PATCH /logs/{log_id} aynı mantığı kullanır.
-    """
     cur.execute(
         """
-        SELECT m.MainCategoryName
+        SELECT m.MainCategoryName, e.ExercisesName
         FROM tExercises e
         JOIN tSubCategories s ON e.CategoryID = s.ID
         JOIN tMainCategories m ON s.MainCategoryID = m.ID
@@ -65,6 +60,7 @@ def compute_progress_plan(
         raise HTTPException(status_code=404, detail="Egzersiz bulunamadı")
 
     is_lower_body = ex_info["maincategoryname"] == "Leg Workouts"
+    is_isolation = is_isolation_exercise(ex_info["exercisesname"])
 
     plan = calculate_next_set(
         current_weight=float(weight),
@@ -73,6 +69,7 @@ def compute_progress_plan(
         actual_reps=rep,
         rir=rir,
         is_lower_body=is_lower_body,
+        is_isolation=is_isolation,
     )
 
     progress_text = plan["primary_plan"]["message"]
