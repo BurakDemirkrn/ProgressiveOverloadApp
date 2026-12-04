@@ -1075,8 +1075,8 @@ def create_workout(workout: WorkoutCreate):
 
         cur.execute(
             """
-            INSERT INTO tWorkouts (UsersID, WorkoutName)
-            VALUES (%s, %s)
+            INSERT INTO tWorkouts (UsersID, WorkoutName, WorkoutDate)
+            VALUES (%s, %s, (NOW() AT TIME ZONE 'Europe/Istanbul')::date)
             RETURNING ID, UsersID, WorkoutName, WorkoutDate
             """,
             (workout.user_id, workout_name),
@@ -1114,8 +1114,8 @@ def start_workout_from_template(template_id: int):
 
         cur.execute(
             """
-            INSERT INTO tWorkouts (UsersID, WorkoutName)
-            VALUES (%s, %s)
+            INSERT INTO tWorkouts (UsersID, WorkoutName, WorkoutDate)
+            VALUES (%s, %s, (NOW() AT TIME ZONE 'Europe/Istanbul')::date)
             RETURNING ID, UsersID, WorkoutName, WorkoutDate
             """,
             (template["userid"], template["templatename"]),
