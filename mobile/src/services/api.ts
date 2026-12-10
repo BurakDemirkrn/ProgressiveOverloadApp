@@ -1,4 +1,4 @@
-export const API_BASE_URL = 'https://progressiveoverloadapp.onrender.com';
+export const API_BASE_URL = 'https://progressive-overload.duckdns.org';
 
 if (!API_BASE_URL.startsWith('https://')) {
   throw new Error('API_BASE_URL must use HTTPS');
