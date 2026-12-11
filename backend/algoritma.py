@@ -30,13 +30,17 @@ def estimate_target_weight(
     min_rep: int,
     step: float = 2.5,
     is_overload: bool = False,
-    is_isolation: bool = False
+    is_isolation: bool = False,
+    round_unit: float = 2.5
 ) -> float:
     """
-    Ağırlık hedef aralık için aşırı hafif (overload) veya aşırı ağır (deload)
-    seçildiğinde, Epley tahmini 1RM (e1RM) formülüyle gerçekçi hedef kiloyu hesaplar.
+    Ağırlık hedef aralık için aşırı hafif (overload: kapasite > max_rep + 4)
+    veya aşırı ağır (deload: kapasite < min_rep) seçildiğinde Epley e1RM
+    formülüyle gerçekçi hedef kiloyu hesaplar.
+
+    Mevcut makine/plaka ağırlığını yuvarlamaz; yalnızca eklenecek/çıkarılacak
+    farkı (delta) temiz basamaklara (2.5 veya 5.0 kg) oturtur.
     """
-    # Yüksek tekrar dayanıklılık sapmasını önlemek için 1-25 aralığında sınırla
     effective_reps = max(1, min(actual_reps + rir, 25))
 
     if effective_reps == 1:
@@ -44,29 +48,34 @@ def estimate_target_weight(
     else:
         e1rm = current_weight * (1 + effective_reps / 30.0)
 
-    # Overload'da min_rep + 2 RIR payı, deload'da aşırı düşüşü önlemek için min_rep + 1 RIR payı
     target_effective_reps = (min_rep + 2) if is_overload else (min_rep + 1)
     raw_weight = e1rm / (1 + target_effective_reps / 30.0)
 
     if is_overload:
-        # Tek seferde aşırı sıçrama koruması (izolede max +%35 veya +5 kg; bileşikte max +%40)
+        # Aşırı sıçrama koruması (izolede max +%35 veya +5 kg; bileşikte max +%40)
+        # Ancak alt sınır (step) hiçbir zaman aşım koruması yüzünden küçültülmez.
         if is_isolation:
-            max_safe = min(current_weight * 1.35, current_weight + 5.0)
+            max_safe = max(min(current_weight * 1.35, current_weight + 5.0), current_weight + step)
         else:
-            max_safe = current_weight * 1.40
+            max_safe = max(current_weight * 1.40, current_weight + step)
 
         capped_weight = min(raw_weight, max_safe)
-        target = round(capped_weight / 2.5) * 2.5
+        delta = capped_weight - current_weight
+        rounded_delta = round(delta / round_unit) * round_unit
 
-        # Overload önerisi hiçbir zaman normal artış adımının (step) altına düşmemeli
-        if target < current_weight + step:
-            target = current_weight + step
-        return target
+        if rounded_delta < step:
+            rounded_delta = step
+
+        return round(current_weight + rounded_delta, 2)
 
     else:
-        target = round(raw_weight / 2.5) * 2.5
-        if target >= current_weight:
-            target = max(2.5, current_weight - 2.5)
+        delta = current_weight - raw_weight
+        rounded_delta = round(delta / 2.5) * 2.5
+
+        if rounded_delta < 2.5:
+            rounded_delta = 2.5
+
+        target = round(current_weight - rounded_delta, 2)
         return max(2.5, target)
 
 
@@ -81,20 +90,22 @@ def build_alternative_plan(
     actual_reps: int,
     rir: int,
     mode: str,
-    is_isolation: bool = False
+    is_isolation: bool = False,
+    step: float = 2.5
 ):
     """
-    Salonda 1.25 kg plaka, ara dambıl (7.5 / 12.5 kg) veya ara makine kademesi
-    bulunmadığında kullanıcının takılmadan devam edebilmesi için alternatif üretir.
+    Salonda 1.25 kg plaka, ara dambıl veya ara makine kademesi bulunmadığında
+    kullanıcının takılmadan devam edebilmesi için mantıklı alternatif üretir.
     """
     effective_capacity = min(actual_reps + rir, 25)
     base_rep = (max_rep + 2) if is_isolation else max_rep
 
-    # 1) DELOAD DURUMU: Sadece 5'in katı olmayan ara ağırlık (.5 kg) çıktıysa
-    #    (ör. 92.5 kg -> 90 kg, 32.5 kg -> 30 kg) bir alt 5 kg katını alternatif ver.
+    # 1) DELOAD DURUMU: Düşüş 5 kg'ın katı değilse (ör. -2.5 veya -7.5 kg)
+    #    bir alt 5 kg katı düşüşünü (ör. -5 veya -10 kg) alternatif ver.
     if mode == "deload":
-        if target_weight % 5 != 0 and target_weight > 2.5:
-            alt_weight = target_weight - 2.5
+        drop = round(current_weight - target_weight, 2)
+        if drop % 5 != 0 and target_weight > 2.5:
+            alt_weight = round(target_weight - 2.5, 2)
             return {
                 "weight": alt_weight,
                 "min_rep": min_rep,
@@ -106,12 +117,14 @@ def build_alternative_plan(
             }
         return None
 
-    # 2) SÜPER İLERLEME (KALİBRASYON) DURUMU
+    # 2) SÜPER İLERLEME / EPLEY OVERLOAD DURUMU
     if mode == "super_progress":
-        # 2a) Önerilen ağırlık 5'in katı değilse (ör. 80 -> 87.5 kg) ve bir alt 5'in katı (85 kg)
-        #     hâlâ mevcut kilodan büyükse, 1.25 kg plaka gerektirmeyen 85 kg'ı (+1 tekrar bandıyla) öner.
-        if target_weight % 5 != 0 and (target_weight - 2.5) > current_weight:
-            alt_weight = target_weight - 2.5
+        diff = round(target_weight - current_weight, 2)
+
+        # 2a) +10 kg ve üzeri sıçramalarda 5 kg daha yumuşak ara basamak sun
+        #     (ör. 100 -> 110 kg için 105 kg; 100 -> 125 kg için 120 kg)
+        if diff >= 10.0 and (target_weight - 5.0) >= current_weight + step:
+            alt_weight = round(target_weight - 5.0, 2)
             alt_min = min_rep + 1
             alt_max = max_rep + 1
             return {
@@ -124,10 +137,10 @@ def build_alternative_plan(
                 )
             }
 
-        # 2b) Önerilen ağırlık 5'in katıysa ama büyük sıçrama varsa (ör. 60 -> 70 kg),
-        #     daha yumuşak bir ara basamak (65 kg) sun.
-        if target_weight % 5 == 0 and (target_weight - 5.0) > current_weight:
-            alt_weight = target_weight - 5.0
+        # 2b) En az iki standart adım sıçramada (ör. üst vücut +5 / +7.5 kg)
+        #     bir alt adımı (ör. +2.5 / +5 kg) alternatif ver
+        if diff >= step * 2:
+            alt_weight = round(target_weight - step, 2)
             alt_min = min_rep + 1
             alt_max = max_rep + 1
             return {
@@ -140,22 +153,7 @@ def build_alternative_plan(
                 )
             }
 
-        # 2c) Küçük dambıllarda (<= 15 kg) ara ağırlık (.5) çıktıysa (ör. 5 -> 7.5 kg, 10 -> 12.5 kg)
-        #     ve kullanıcı zaten çok yüksek tekrar attıysa çift sayılı dambıl öner (6 kg, 12 kg).
-        if target_weight % 5 != 0 and target_weight <= 15.0 and actual_reps >= max_rep + 2:
-            even_weight = float(int(target_weight) - (int(target_weight) % 2))
-            if even_weight > current_weight:
-                return {
-                    "weight": even_weight,
-                    "min_rep": min_rep,
-                    "max_rep": max_rep,
-                    "message": (
-                        f"{target_weight:g} kg imkânı yoksa: {even_weight:g} kg ile "
-                        f"{min_rep}-{max_rep} tekrar deniyoruz."
-                    )
-                }
-
-        # 2d) Geriye kalan durumlar (ör. 35 -> 40 kg): Mevcut ağırlıkla kapasiteye uygun tekrar hedefi ver
+        # 2c) Geriye kalan durumlar: Mevcut ağırlıkla tekrar artışı
         alt_min = max(base_rep + 1, actual_reps + 1, effective_capacity - 1)
         alt_max = alt_min + 2
         return {
@@ -169,6 +167,7 @@ def build_alternative_plan(
         }
 
     # 3) NORMAL İLERLEME (PROGRESS) DURUMU — Hem bileşik hem izole
+    #    Makinede ara ağırlık yoksa (ör. 56.5 kg) mevcut ağırlıkta tekrar artır.
     if mode == "progress":
         alt_min = max(base_rep + 1, actual_reps + 1, effective_capacity - 1)
         alt_max = alt_min + 2
@@ -234,17 +233,18 @@ def _calculate_bodyweight_next_set(
             }
         }
 
-    # 2) Üst sınıra tükenişle ulaşıldıysa (ör. 6-8'de 8 tekrar RIR 0)
+    # 2) Üst sınıra RIR 0 ile ulaşıldıysa -> +1 tekrar hedefle
     if actual_reps >= max_rep and rir == 0:
+        next_rep = max_rep + 1
         return {
-            "status": "consolidate",
+            "status": "rep_progress",
             "primary_plan": {
                 "weight": 0.0,
-                "min_rep": min_rep,
-                "max_rep": max_rep,
+                "min_rep": next_rep,
+                "max_rep": next_rep,
                 "message": (
-                    "Üst sınıra ulaştın ama son tekrarlar çok zorladı. Vücut ağırlığıyla "
-                    "daha rahat ve kontrollü çıkarınca tekrar hedefini artırıyoruz."
+                    f"Üst sınıra ulaştın! Vücut ağırlığıyla {next_rep} tekrar "
+                    f"yaparsan hedefi bir üst seviyeye taşıyacağız."
                 )
             }
         }
@@ -320,7 +320,7 @@ def _calculate_bodyweight_next_set(
 
 
 # =============================================================================
-# 5. ANA ALGORİTMA (HİBRİT YAPI — SIFIR TEKNİK JARGON)
+# 5. ANA ALGORİTMA (KLASİK AĞIRLIK ADIMLARI + UÇ DURUM EPLEY KALİBRASYONU)
 # =============================================================================
 def calculate_next_set(
     current_weight: float,
@@ -332,8 +332,8 @@ def calculate_next_set(
     is_isolation: bool = False
 ) -> dict:
     """
-    Kullanıcının tamamladığı sete göre zamansız, samimi ve yeni başlayan dostu
-    bir sonraki set/antrenman önerisini üretir.
+    Kullanıcının tamamladığı sete göre zamansız, samimi ve salon gerçeklerine
+    uygun bir sonraki set/antrenman önerisini üretir.
     """
     # Vücut ağırlığı (0 kg) hareketleri için özel akış
     if current_weight == 0:
@@ -352,16 +352,15 @@ def calculate_next_set(
     # =========================================================================
     if is_isolation:
         step = 2.5
-        extended_min = max_rep
         extended_max = max_rep + 2
 
-        # 1) Aşırı hafif ağırlık kalibrasyonu (Epley)
-        if actual_reps >= min_rep and total_capacity >= extended_max + 3:
+        # 1) Epley Overload: Yalnızca alt sınır geçildiyse ve kapasite > max_rep + 4
+        if actual_reps >= min_rep and total_capacity > max_rep + 4:
             new_weight = estimate_target_weight(
                 current_weight, actual_reps, rir, min_rep,
-                step=step, is_overload=True, is_isolation=True
+                step=step, is_overload=True, is_isolation=True, round_unit=2.5
             )
-            is_true_super = new_weight > current_weight + step
+            is_true_super = round(new_weight - current_weight, 2) >= step * 2
             status = "super_progress" if is_true_super else "progress"
             message = (
                 f"Bu ağırlık sana bayağı hafif geldi! Yeni ağırlık: {new_weight:g} kg, "
@@ -381,19 +380,17 @@ def calculate_next_set(
             }
             alt = build_alternative_plan(
                 current_weight, new_weight, min_rep, max_rep, actual_reps, rir,
-                mode=status, is_isolation=True
+                mode=status, is_isolation=True, step=step
             )
             if alt:
                 result["alternative_plan"] = alt
             return result
 
-        # 2) Normal ağırlık artışı:
-        #    - Genişletilmiş üst sınırı (ör. 12) rahat geçtiyse (12 RIR 1+ veya 13+ RIR 0)
-        #    - VEYA hedef aralığa ulaşıp kapasitesi genişletilmiş sınırın 2+ üstündeyse (ör. 8r RIR 6)
+        # 2) Normal ağırlık artışı (İzole formülü: genişletilmiş üst sınır geçildiyse)
         elif (actual_reps >= extended_max and total_capacity > extended_max) or (
             actual_reps >= min_rep and total_capacity >= extended_max + 2
         ):
-            new_weight = current_weight + step
+            new_weight = round(current_weight + step, 2)
             result = {
                 "status": "progress",
                 "primary_plan": {
@@ -408,23 +405,24 @@ def calculate_next_set(
             }
             alt = build_alternative_plan(
                 current_weight, new_weight, min_rep, max_rep, actual_reps, rir,
-                mode="progress", is_isolation=True
+                mode="progress", is_isolation=True, step=step
             )
             if alt:
                 result["alternative_plan"] = alt
             return result
 
-        # 3) Genişletilmiş üst sınıra tükenişle ulaştıysa (ör. 12 tekrar RIR 0)
+        # 3) Genişletilmiş üst sınıra RIR 0 ile ulaştıysa -> +1 tekrar yaparsa kilo artışı
         elif actual_reps >= extended_max:
+            next_rep = extended_max + 1
             return {
-                "status": "consolidate",
+                "status": "rep_progress",
                 "primary_plan": {
                     "weight": current_weight,
-                    "min_rep": extended_min,
-                    "max_rep": extended_max,
+                    "min_rep": next_rep,
+                    "max_rep": next_rep,
                     "message": (
-                        f"{extended_max} tekrara ulaştın ama son tekrarlar çok zorladı. "
-                        f"{current_weight:g} kg ile daha rahat ve kontrollü çıkarınca ağırlığı artırıyoruz."
+                        f"{extended_max} tekrara ulaştın! {current_weight:g} kg koru; "
+                        f"{next_rep} tekrar yaparsan ağırlığı artıracağız."
                     )
                 }
             }
@@ -531,7 +529,7 @@ def calculate_next_set(
                 }
             }
 
-        # 7) Minimum tekrarın altındaysa
+        # 7) Minimum tekrarın altındaysa (Alt Sınır Kilidi + Epley Deload)
         else:
             if total_capacity >= max_rep:
                 return {
@@ -542,7 +540,7 @@ def calculate_next_set(
                         "max_rep": max_rep,
                         "message": (
                             f"Cebinde fazlasıyla tekrar varmış! {current_weight:g} kg koru, "
-                            f"{min_rep}-{max_rep} aralığının üstüne kadar zorlamayı deniyoruz."
+                            f"önce {min_rep}-{max_rep} aralığına ulaşalım."
                         )
                     }
                 }
@@ -593,7 +591,7 @@ def calculate_next_set(
             }
             alt = build_alternative_plan(
                 current_weight, deload_weight, min_rep, max_rep, actual_reps, rir,
-                mode="deload", is_isolation=True
+                mode="deload", is_isolation=True, step=step
             )
             if alt:
                 result["alternative_plan"] = alt
@@ -603,46 +601,67 @@ def calculate_next_set(
     # B. BİLEŞİK (COMPOUND) EGZERSİZLER (Bench Press, Squat, Row vb.)
     # =========================================================================
     step = 5.0 if is_lower_body else 2.5
+    super_step = 10.0 if is_lower_body else 5.0
 
-    # 1) Süper ilerleme / Kalibrasyon (Epley)
-    if actual_reps >= min_rep and total_capacity >= max_rep + 3:
+    # 1) Epley Overload: Alt sınır geçildiyse ve kapasite > max_rep + 4
+    if actual_reps >= min_rep and total_capacity > max_rep + 4:
         new_weight = estimate_target_weight(
             current_weight, actual_reps, rir, min_rep,
-            step=step, is_overload=True, is_isolation=False
-        )
-        is_true_super = new_weight > current_weight + step
-        status = "super_progress" if is_true_super else "progress"
-        message = (
-            f"Çok rahat geldi! Yeni ağırlık: {new_weight:g} kg, "
-            f"{min_rep}-{max_rep} tekrar deniyoruz."
-            if is_true_super else
-            f"Yeni ağırlık: {new_weight:g} kg. "
-            f"{min_rep}-{max_rep} tekrar deniyoruz."
+            step=super_step, is_overload=True, is_isolation=False, round_unit=step
         )
         result = {
-            "status": status,
+            "status": "super_progress",
             "primary_plan": {
                 "weight": new_weight,
                 "min_rep": min_rep,
                 "max_rep": max_rep,
-                "message": message
+                "message": (
+                    f"Bu ağırlık sana bayağı hafif geldi! Yeni ağırlık: {new_weight:g} kg, "
+                    f"{min_rep}-{max_rep} tekrar deniyoruz."
+                )
             }
         }
         alt = build_alternative_plan(
             current_weight, new_weight, min_rep, max_rep, actual_reps, rir,
-            mode=status, is_isolation=False
+            mode="super_progress", is_isolation=False, step=step
         )
         if alt:
             result["alternative_plan"] = alt
         return result
 
-    # 2) Normal ilerleme:
-    #    - Üst sınıra ulaşıp tükenmeden bitirdiyse (veya üst sınırı aştıysa)
-    #    - VEYA min_rep'i geçip kapasitesi üst sınırın 2+ üstündeyse (ör. 5-6'da 5r RIR 3)
+    # 2) Klasik Süper Artış (Epley yok):
+    #    Alt sınır geçildiyse ve max_rep + 3 <= kapasite <= max_rep + 4
+    #    (Üst vücut: +5 kg, Bacak: +10 kg — yuvarlama yok)
+    elif actual_reps >= min_rep and total_capacity >= max_rep + 3:
+        new_weight = round(current_weight + super_step, 2)
+        result = {
+            "status": "super_progress",
+            "primary_plan": {
+                "weight": new_weight,
+                "min_rep": min_rep,
+                "max_rep": max_rep,
+                "message": (
+                    f"Çok rahat geldi! Yeni ağırlık: {new_weight:g} kg, "
+                    f"{min_rep}-{max_rep} tekrar deniyoruz."
+                )
+            }
+        }
+        alt = build_alternative_plan(
+            current_weight, new_weight, min_rep, max_rep, actual_reps, rir,
+            mode="super_progress", is_isolation=False, step=step
+        )
+        if alt:
+            result["alternative_plan"] = alt
+        return result
+
+    # 3) Klasik Normal Artış (Epley yok):
+    #    - Üst sınıra ulaşıp tükenmeden bitirdiyse (veya üst sınırı aştıysa: ör. 9r RIR 0)
+    #    - VEYA alt sınırı geçip kapasitesi max_rep + 2 ise (ör. 5-6'da 5r RIR 3)
+    #    (Üst vücut: +2.5 kg, Bacak: +5 kg — yuvarlama yok)
     elif (actual_reps >= max_rep and total_capacity > max_rep) or (
         actual_reps >= min_rep and total_capacity >= max_rep + 2
     ):
-        new_weight = current_weight + step
+        new_weight = round(current_weight + step, 2)
         result = {
             "status": "progress",
             "primary_plan": {
@@ -657,28 +676,29 @@ def calculate_next_set(
         }
         alt = build_alternative_plan(
             current_weight, new_weight, min_rep, max_rep, actual_reps, rir,
-            mode="progress", is_isolation=False
+            mode="progress", is_isolation=False, step=step
         )
         if alt:
             result["alternative_plan"] = alt
         return result
 
-    # 3) Üst sınıra ulaşıldı ama son tekrarlar çok zorladı (tükeniş)
+    # 4) Üst sınıra RIR 0 ile ulaşıldıysa -> +1 tekrar yaparsa ağırlık artışı
     elif actual_reps >= max_rep and rir == 0:
+        next_rep = max_rep + 1
         return {
-            "status": "consolidate",
+            "status": "rep_progress",
             "primary_plan": {
                 "weight": current_weight,
-                "min_rep": min_rep,
-                "max_rep": max_rep,
+                "min_rep": next_rep,
+                "max_rep": next_rep,
                 "message": (
-                    f"Üst sınıra ulaştın ama son tekrarlar çok zorladı. {current_weight:g} kg ile "
-                    f"daha rahat ve kontrollü çıkarınca ağırlığı artırıyoruz."
+                    f"Üst sınıra ulaştın! {current_weight:g} kg koru; "
+                    f"{next_rep} tekrar yaparsan ağırlığı artıracağız."
                 )
             }
         }
 
-    # 4) Aralık içinde
+    # 5) Aralık içinde (min_rep <= actual_reps < max_rep)
     elif min_rep <= actual_reps < max_rep:
         if total_capacity > max_rep:
             return {
@@ -708,7 +728,7 @@ def calculate_next_set(
             }
         }
 
-    # 5) Minimum tekrarın altında
+    # 6) Minimum tekrarın altında (Alt Sınır Kilidi + Epley Deload)
     else:
         if total_capacity >= max_rep:
             return {
@@ -719,7 +739,7 @@ def calculate_next_set(
                     "max_rep": max_rep,
                     "message": (
                         f"Cebinde fazlasıyla tekrar varmış! {current_weight:g} kg koru, "
-                        f"{min_rep}-{max_rep} aralığının üstüne kadar zorlamayı deniyoruz."
+                        f"önce {min_rep}-{max_rep} aralığına ulaşalım."
                     )
                 }
             }
@@ -770,7 +790,7 @@ def calculate_next_set(
         }
         alt = build_alternative_plan(
             current_weight, deload_weight, min_rep, max_rep, actual_reps, rir,
-            mode="deload", is_isolation=False
+            mode="deload", is_isolation=False, step=step
         )
         if alt:
             result["alternative_plan"] = alt
