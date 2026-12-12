@@ -75,6 +75,7 @@ export interface Translations {
     alternativeLabel: string;
     statusSuperProgress: string;
     statusProgress: string;
+    statusRepProgress: string;
     statusConsolidate: string;
     statusMaintain: string;
     statusDeload: string;
@@ -300,6 +301,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       alternativeLabel: 'Alternatif',
       statusSuperProgress: 'Süper Artış',
       statusProgress: 'Kilo Artışı',
+      statusRepProgress: 'Tekrar Artışı',
       statusConsolidate: 'Kiloyu Koru',
       statusMaintain: 'Tekrar Artışı',
       statusDeload: 'Deload',
@@ -530,6 +532,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       alternativeLabel: 'Alternative',
       statusSuperProgress: 'Super Progress',
       statusProgress: 'Weight Up',
+      statusRepProgress: 'Rep Progress',
       statusConsolidate: 'Hold Weight',
       statusMaintain: 'Rep Progress',
       statusDeload: 'Deload',

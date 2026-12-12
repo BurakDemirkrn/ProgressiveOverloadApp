@@ -233,8 +233,9 @@ export default function ActiveWorkoutScreen() {
       case 'super_progress':
         return { label: t.activeWorkout.statusSuperProgress, ...palette };
       case 'progress':
-      case 'rep_progress':
         return { label: t.activeWorkout.statusProgress, ...palette };
+      case 'rep_progress':
+        return { label: t.activeWorkout.statusRepProgress, ...palette };
       case 'consolidate':
         return { label: t.activeWorkout.statusConsolidate, ...palette };
       case 'maintain':
