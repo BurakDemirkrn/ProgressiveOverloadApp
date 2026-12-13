@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from fastapi.responses import HTMLResponse
 from database import get_db_connection
-from backend.eski_algoritma import calculate_next_set, is_isolation_exercise
+from algoritma import calculate_next_set, is_isolation_exercise
 
 APP_NAME = "Progressive Overload"  
 SUPPORT_EMAIL = "burakdemirkiran.dev@gmail.com"
