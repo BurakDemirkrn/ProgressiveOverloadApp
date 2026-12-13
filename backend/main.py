@@ -3,10 +3,12 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-
+from fastapi.responses import HTMLResponse
 from database import get_db_connection
-from algoritma import calculate_next_set, is_isolation_exercise
+from backend.eski_algoritma import calculate_next_set, is_isolation_exercise
 
+APP_NAME = "Progressive Overload"  
+SUPPORT_EMAIL = "burakdemirkiran.dev@gmail.com"
 # ==============================================================================
 # 1. UYGULAMA KURULUMU VE CORS AYARLARI
 # ==============================================================================
@@ -283,6 +285,73 @@ def update_user(user_id: int, user: UserUpdate):
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
         conn.commit()
         return updated
+    finally:
+        cur.close()
+        conn.close()
+
+@app.delete(
+    "/users/{user_id}",
+    tags=["2. Kullanıcılar"],
+    summary="Kullanıcı profilini ve tüm verilerini kalıcı olarak sil",
+)
+def delete_user(user_id: int):
+    """
+    App Store ve Google Play hesap/veri silme şartı gereği kullanıcıyı ve
+    ona bağlı tüm antrenman, set, şablon ve özel egzersiz kayıtlarını
+    tek transaction içinde kalıcı olarak siler.
+    """
+    conn = get_db_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT ID FROM tUsers WHERE ID = %s", (user_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı")
+
+        # 1. Kullanıcının antrenmanlarına veya özel egzersizlerine ait tüm set kayıtları
+        cur.execute(
+            """
+            DELETE FROM tLogs
+            WHERE WorkoutID IN (SELECT ID FROM tWorkouts WHERE UsersID = %s)
+               OR ExercisesID IN (SELECT ID FROM tExercises WHERE UserID = %s)
+            """,
+            (user_id, user_id),
+        )
+        deleted_logs = cur.rowcount
+
+        # 2. Kullanıcının tüm antrenman oturumları
+        cur.execute("DELETE FROM tWorkouts WHERE UsersID = %s", (user_id,))
+        deleted_workouts = cur.rowcount
+
+        # 3. Kullanıcının şablonlarındaki veya özel egzersizlerini kullanan şablon satırları
+        cur.execute(
+            """
+            DELETE FROM tTemplateExercises
+            WHERE WorkoutTemplateID IN (SELECT ID FROM tWorkoutTemplates WHERE UserID = %s)
+               OR ExercisesID IN (SELECT ID FROM tExercises WHERE UserID = %s)
+            """,
+            (user_id, user_id),
+        )
+
+        # 4. Kullanıcının antrenman şablonları
+        cur.execute("DELETE FROM tWorkoutTemplates WHERE UserID = %s", (user_id,))
+        deleted_templates = cur.rowcount
+
+        # 5. Kullanıcının kendi eklediği özel egzersizler (genel kataloğa dokunulmaz)
+        cur.execute("DELETE FROM tExercises WHERE UserID = %s", (user_id,))
+        deleted_exercises = cur.rowcount
+
+        # 6. Kullanıcı profili
+        cur.execute("DELETE FROM tUsers WHERE ID = %s RETURNING ID", (user_id,))
+        deleted_user = cur.fetchone()
+
+        conn.commit()
+        return {
+            "deleted_user_id": deleted_user["id"],
+            "deleted_workouts": deleted_workouts,
+            "deleted_logs": deleted_logs,
+            "deleted_templates": deleted_templates,
+            "deleted_custom_exercises": deleted_exercises,
+        }
     finally:
         cur.close()
         conn.close()
@@ -1437,3 +1506,134 @@ def delete_log(log_id: int):
     finally:
         cur.close()
         conn.close()
+
+# ==============================================================================
+# 10. MAĞAZA YASAL VE DESTEK SAYFALARI (PRIVACY POLICY & SUPPORT / DATA DELETION)
+# ==============================================================================
+_LEGAL_PAGE_STYLE = """
+    body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 32px 20px;
+        line-height: 1.65;
+        color: #1f2937;
+        background: #f9fafb;
+    }
+    .card {
+        background: #ffffff;
+        border-radius: 12px;
+        padding: 28px;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    }
+    h1 { margin-top: 0; color: #111827; font-size: 1.6rem; }
+    h2 { margin-top: 24px; color: #111827; font-size: 1.15rem; }
+    hr { border: none; border-top: 1px solid #e5e7eb; margin: 28px 0; }
+    a { color: #2563eb; }
+    .muted { color: #6b7280; font-size: 0.9rem; }
+"""
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+def privacy_policy():
+    """App Store ve Google Play için Gizlilik Politikası (TR + EN)."""
+    return f"""<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{APP_NAME} — Gizlilik Politikası / Privacy Policy</title>
+    <style>{_LEGAL_PAGE_STYLE}</style>
+</head>
+<body>
+    <div class="card">
+        <h1>{APP_NAME} — Gizlilik Politikası</h1>
+        <p class="muted">Son güncelleme: Aralık 2026</p>
+
+        <h2>1. Toplanan Veriler</h2>
+        <p>Uygulama yalnızca antrenman takibi ve ilerleme (progressive overload) hesaplamaları için girdiğiniz şu verileri saklar:</p>
+        <ul>
+            <li>Profil bilgileri: Ad, soyad, doğum tarihi ve vücut ağırlığı.</li>
+            <li>Antrenman verileri: Oluşturduğunuz şablonlar, özel egzersizler, set ağırlıkları, tekrar sayıları ve RIR kayıtları.</li>
+        </ul>
+
+        <h2>2. Verilerin Kullanımı ve Paylaşımı</h2>
+        <p>Verileriniz yalnızca uygulamanın temel işlevlerini sunmak amacıyla kullanılır. Üçüncü taraflarla satılmaz, reklam amaçlı paylaşılmaz ve kullanıcı takibi (tracking) yapılmaz.</p>
+
+        <h2>3. Veri Saklama ve Silme</h2>
+        <p>Tüm verilerinizi dilediğiniz zaman uygulama içindeki <strong>Profil / Ayarlar &rarr; Profilimi ve Tüm Verilerimi Sil</strong> seçeneğiyle anında ve kalıcı olarak silebilirsiniz. Uygulamayı sildiyseniz <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> adresinden silme talebi gönderebilirsiniz.</p>
+
+        <h2>4. İletişim</h2>
+        <p>Gizlilikle ilgili sorularınız için: <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></p>
+
+        <hr />
+
+        <h1>{APP_NAME} — Privacy Policy</h1>
+        <p class="muted">Last updated: December 2026</p>
+
+        <h2>1. Data We Collect</h2>
+        <p>The app only stores the information you enter to provide workout tracking and progressive overload calculations:</p>
+        <ul>
+            <li>Profile information: First name, last name, date of birth, and body weight.</li>
+            <li>Workout data: Custom exercises, workout templates, logged sets, weights, reps, and RIR values.</li>
+        </ul>
+
+        <h2>2. How We Use &amp; Share Data</h2>
+        <p>Your data is used solely for app functionality. We do not sell your data, share it with third-party advertisers, or track you across apps or websites.</p>
+
+        <h2>3. Data Retention &amp; Deletion</h2>
+        <p>You can permanently delete your profile and all associated workout data at any time directly inside the app via <strong>Profile / Settings &rarr; Delete Profile &amp; All Data</strong>. Alternatively, you may request deletion by emailing <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
+
+        <h2>4. Contact</h2>
+        <p>For any privacy questions, contact us at <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a>.</p>
+    </div>
+</body>
+</html>"""
+
+
+@app.get("/support", response_class=HTMLResponse, include_in_schema=False)
+def support_page():
+    """App Store Destek URL'i ve Google Play Veri Silme URL'i sayfası (TR + EN)."""
+    return f"""<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{APP_NAME} — Destek ve Veri Silme / Support &amp; Data Deletion</title>
+    <style>{_LEGAL_PAGE_STYLE}</style>
+</head>
+<body>
+    <div class="card">
+        <h1>{APP_NAME} — Destek ve Veri Silme</h1>
+
+        <h2>Destek / İletişim</h2>
+        <p>Hata bildirimi, öneri veya teknik destek için bizimle e-posta üzerinden iletişime geçebilirsiniz:<br />
+        <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></p>
+
+        <h2>Hesap ve Tüm Verileri Silme</h2>
+        <p>Uygulamadaki profilinizi ve tüm antrenman geçmişinizi şu adımlarla kalıcı olarak silebilirsiniz:</p>
+        <ol>
+            <li>Uygulamayı açın ve <strong>Profil / Ayarlar</strong> ekranına gidin.</li>
+            <li><strong>"Profilimi ve Tüm Verilerimi Sil"</strong> butonuna dokunun ve onaylayın.</li>
+            <li>Profiliniz, şablonlarınız, özel egzersizleriniz ve tüm set kayıtlarınız sunucudan anında ve geri döndürülemez şekilde silinir (saklama süresi: 0 gün).</li>
+        </ol>
+        <p>Uygulamayı cihazınızdan kaldırdıysanız ad-soyad ve kayıtlı bilgilerinizi <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> adresine ileterek silme talebinde bulunabilirsiniz.</p>
+
+        <hr />
+
+        <h1>{APP_NAME} — Support &amp; Data Deletion</h1>
+
+        <h2>Contact &amp; Support</h2>
+        <p>For bug reports, feedback, or technical support, please email us at:<br />
+        <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a></p>
+
+        <h2>How to Delete Your Data</h2>
+        <ol>
+            <li>Open the {APP_NAME} app and go to <strong>Profile / Settings</strong>.</li>
+            <li>Tap <strong>"Delete Profile &amp; All Data"</strong> and confirm.</li>
+            <li>Your profile, workout templates, custom exercises, and all workout logs are immediately and permanently deleted from our servers (retention period: 0 days).</li>
+        </ol>
+        <p>If you no longer have access to the app, email <a href="mailto:{SUPPORT_EMAIL}">{SUPPORT_EMAIL}</a> to request manual deletion.</p>
+    </div>
+</body>
+</html>"""
